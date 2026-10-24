@@ -40,6 +40,9 @@ struct BriefFileListView: NSViewRepresentable, FileListView {
     /// Path-paste landing target: scrolled into view (no grey highlight — the brief
     /// cell has no hover/target overlay like `HoverRowView`).
     var highlightedTargetID: FileItem.ID? = nil
+    /// Lay out as one vertically scrolling lane instead of the down-then-across grid.
+    /// See `BriefLayout.verticalScroll` — set by the column browser.
+    var verticalScroll = false
     let accessibilityID: String
 
     init(
@@ -80,11 +83,13 @@ struct BriefFileListView: NSViewRepresentable, FileListView {
     }
     func claimingKeyFocus(_ claims: Bool) -> Self { var c = self; c.claimsKeyFocus = claims; return c }
     func highlightingTarget(_ id: FileItem.ID?) -> Self { var c = self; c.highlightedTargetID = id; return c }
+    func verticallyScrolling(_ on: Bool) -> Self { var c = self; c.verticalScroll = on; return c }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
         let layout = BriefLayout()
+        layout.verticalScroll = verticalScroll
         let cv = BriefCollectionView()
         cv.collectionViewLayout = layout
         cv.setAccessibilityIdentifier(accessibilityID)
@@ -116,21 +121,25 @@ struct BriefFileListView: NSViewRepresentable, FileListView {
         let scroll = NSScrollView()
         scroll.documentView = cv
         // Down-then-across: the grid fits the height exactly and scrolls sideways.
-        scroll.hasVerticalScroller = false
-        scroll.hasHorizontalScroller = true
+        // A vertical lane is the mirror of that.
+        scroll.hasVerticalScroller = verticalScroll
+        scroll.hasHorizontalScroller = !verticalScroll
         cv.onHorizontalStep = { [weak c = context.coordinator] right in
             c?.parent.onHorizontalStep?(right)
         }
         context.coordinator.collectionView = cv
         context.coordinator.layout = layout
+        scroll.useThinScrollers()
         return scroll
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let cv = scroll.documentView as? BriefCollectionView else { return }
-        if context.coordinator.layout?.columns != columns {
+        if context.coordinator.layout?.columns != columns
+            || context.coordinator.layout?.verticalScroll != verticalScroll {
             context.coordinator.layout?.columns = columns
+            context.coordinator.layout?.verticalScroll = verticalScroll
             cv.collectionViewLayout?.invalidateLayout()
         }
         cv.onHorizontalStep = { [weak c = context.coordinator] right in
@@ -410,6 +419,12 @@ struct BriefFileListView: NSViewRepresentable, FileListView {
 final class BriefLayout: NSCollectionViewLayout {
     /// Visible column count (1–3), driven by the pane's display mode.
     var columns = 2
+    /// Lay the items out as one **vertically scrolling** list instead of the
+    /// down-then-across grid. The column browser needs this: a browser column is a
+    /// lane you walk down, so a long folder must scroll *down* inside its 240pt lane
+    /// (Finder's model). Spilling sideways put the tail of the folder in a second
+    /// sub-column hidden inside the lane, which read as "the list just stops".
+    var verticalScroll = false
 
     static let itemHeight: CGFloat = 24
     /// Floor for a column, so a very narrow pane truncates names instead of collapsing
@@ -454,8 +469,18 @@ final class BriefLayout: NSCollectionViewLayout {
         lastViewportSize = viewport
         contentHeight = viewport.height
         let count = cv.numberOfItems(inSection: 0)
-        rowsPerColumn = max(1, Int(floor(viewport.height / Self.itemHeight)))
-        columnWidth = max(Self.minColumnWidth, viewport.width / CGFloat(max(1, columns)))
+        if verticalScroll {
+            // One full-width column, as tall as the content. Expressed through the same
+            // two metrics the grid uses (`rowsPerColumn` holds *every* item, so no item
+            // ever spills to a second column), which keeps the band drawing, the column
+            // rules and `filledColumnCount` correct without a second code path.
+            rowsPerColumn = max(1, count)
+            columnWidth = max(Self.minColumnWidth, viewport.width)
+            contentHeight = max(viewport.height, CGFloat(count) * Self.itemHeight)
+        } else {
+            rowsPerColumn = max(1, Int(floor(viewport.height / Self.itemHeight)))
+            columnWidth = max(Self.minColumnWidth, viewport.width / CGFloat(max(1, columns)))
+        }
         frames = (0..<count).map { i in
             CGRect(x: CGFloat(i / rowsPerColumn) * columnWidth,
                    y: CGFloat(i % rowsPerColumn) * Self.itemHeight,
@@ -464,6 +489,9 @@ final class BriefLayout: NSCollectionViewLayout {
     }
 
     override var collectionViewContentSize: NSSize {
+        // Vertical mode: one column, and the height is the content's — the opposite of
+        // the grid, where the height is the viewport's and the width grows.
+        if verticalScroll { return NSSize(width: columnWidth, height: contentHeight) }
         let columnCount = frames.isEmpty ? 0 : (frames.count + rowsPerColumn - 1) / rowsPerColumn
         // Width from the grid, height from the viewport — never from the document view,
         // which is the thing this value defines.
@@ -477,6 +505,17 @@ final class BriefLayout: NSCollectionViewLayout {
     /// does not save you from.
     override func layoutAttributesForElements(in rect: CGRect) -> [NSCollectionViewLayoutAttributes] {
         guard !frames.isEmpty, columnWidth > 0 else { return [] }
+        if verticalScroll {
+            // Same O(visible) posture as the grid branch, read off Y instead of X.
+            let firstRow = max(0, Int(floor(rect.minY / Self.itemHeight)))
+            let lastRow = min(frames.count, Int(ceil(rect.maxY / Self.itemHeight)) + 1)
+            guard firstRow < lastRow else { return [] }
+            return (firstRow..<lastRow).compactMap { i in
+                frames[i].intersects(rect)
+                    ? layoutAttributesForItem(at: IndexPath(item: i, section: 0))
+                    : nil
+            }
+        }
         let firstColumn = max(0, Int(floor(rect.minX / columnWidth)))
         let lastColumn = max(0, Int(ceil(rect.maxX / columnWidth)))
         let lower = min(firstColumn * rowsPerColumn, frames.count)
@@ -621,6 +660,7 @@ final class BriefCollectionView: NSCollectionView {
     /// stripe the detailed table uses (`usesAlternatingRowBackgroundColors`), and
     /// `separatorColor` is the same hairline as every other seam in the window. Nothing
     /// custom, so light/dark and accent changes follow the system.
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let layout = collectionViewLayout as? BriefLayout,
@@ -628,10 +668,15 @@ final class BriefCollectionView: NSCollectionView {
 
         // Row bands, every other one, across the full width — the rows line up across
         // columns, so a band that stops at a column edge would read as a broken grid.
-        if NSColor.alternatingContentBackgroundColors.count > 1 {
-            NSColor.alternatingContentBackgroundColors[1].setFill()
+        if let band = FileListBand.fill {
+            band.setFill()
             let firstRow = max(0, Int(floor(dirtyRect.minY / layout.rowHeight)))
-            let lastRow = min(layout.rowsPerColumn, Int(ceil(dirtyRect.maxY / layout.rowHeight)))
+            // The grid's rows stop at the viewport's last row by construction. A
+            // vertical lane instead ends wherever the folder ends, and bare white below
+            // the last name reads as a broken list (Till, 2026-10-24) — the table fills
+            // its whole height, so the lane does too.
+            let maxRow = Int(ceil(dirtyRect.maxY / layout.rowHeight))
+            let lastRow = layout.verticalScroll ? maxRow : min(layout.rowsPerColumn, maxRow)
             if firstRow < lastRow {
                 for row in firstRow..<lastRow where row.isMultiple(of: 2) {
                     NSRect(x: dirtyRect.minX, y: CGFloat(row) * layout.rowHeight,

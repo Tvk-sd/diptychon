@@ -73,6 +73,8 @@ struct ColumnBrowserView: View {
                 // colour and the spare room on the control colour — a tonal step that
                 // read as a column edge even where no column ended (Till, 2026-09-01).
                 .background(Color(nsColor: .controlBackgroundColor))
+                // The chain's own bar, matched to the lists inside it.
+                .background(ThinScrollerAdopter())
             }
             // Follow the navigation instead of waiting for the user to scroll: the
             // column they just opened is the one they are looking for.
@@ -144,6 +146,10 @@ struct ColumnBrowserView: View {
             accessibilityID: isLast ? accessibilityID : "\(accessibilityID)-column-\(index)"
         )
         .briefColumns(1)
+        // A browser column is a lane you walk down: a long folder scrolls *down* inside
+        // it rather than spilling into a hidden sub-column to the right (Till, 2026-10-24
+        // — "its not scrollable").
+        .verticallyScrolling(true)
         .onHorizontalStep { right in model.stepColumnFocus(right: right) }
         // The keyboard follows the focused column, not the last one (issue 94):
         // picking a folder opens it to the right, but you keep stepping through its

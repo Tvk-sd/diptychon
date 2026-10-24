@@ -133,6 +133,7 @@ struct NSTableViewFileList: NSViewRepresentable, FileListView {
         // also stay user-resizable/reorderable (issue 17).
         scroll.hasHorizontalScroller = true
         context.coordinator.table = table
+        scroll.useThinScrollers()
         return scroll
     }
 

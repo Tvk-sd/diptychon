@@ -242,6 +242,10 @@ enum Keymap {
         // gets the first slot (issue 37). Column counts live in palette/menu.
         (KeyChord(.character("1"), command: true), .toggleBriefView),
         (KeyChord(.character("2"), command: true), .toggleColumnView),
+        // ⌘3 — the switcher shows three icons, so the column browser is "the third
+        // view" to anyone reading the header (Till, 2026-10-24). Kept as an *alias*:
+        // ⌘2 has shipped since issue 91 and removing it would break muscle memory.
+        (KeyChord(.character("3"), command: true), .toggleColumnView),
     ]
 
     static func action(for event: NSEvent,

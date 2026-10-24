@@ -398,6 +398,17 @@ struct WorkspaceView: View {
                         model.perform(.toggleTerminal)
                         return nil
                     }
+                    // ⌘C / ⌘V in the shell (Till, 2026-10-24: "can not copy paste
+                    // into it"). Returning the event is not enough: `SwiftTerm`'s
+                    // `copy:`/`paste:` are menu actions, and this app's Edit menu
+                    // carries no key equivalents on purpose (see `MenuCommands`), so
+                    // nothing ever dispatched them. Same delivery as the text-field
+                    // branch below — `to: nil` starts at the first responder, which
+                    // is the terminal.
+                    if let selector = Keymap.textEditingSelector(for: event),
+                       NSApp.sendAction(selector, to: nil, from: nil) {
+                        return nil
+                    }
                     return event
                 }
                 // Don't steal keys while editing a text field (Filter, rename, new

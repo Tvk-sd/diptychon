@@ -105,6 +105,7 @@ set as one.
 | `⌘J` | Show/hide the embedded terminal, opened in the Active Panel's folder |
 | `⌘1` | Toggle brief view (1–3 name-only columns) in the Active Panel — column count via palette/menu |
 | `⌘2` | Toggle column view in the Active Panel — one folder per column, contents of what's selected to the left |
+| `⌘3` | Toggle column view — alias for `⌘2`, matching the third icon in the panel header |
 | `⌘K` | Command palette (run any action by name) |
 
 > Inside the column view the plain arrows are the navigation: ↑/↓ move within the
