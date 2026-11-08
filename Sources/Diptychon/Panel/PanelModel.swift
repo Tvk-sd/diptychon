@@ -553,7 +553,39 @@ final class PanelModel {
     var selectionURLs: [URL] { Array(selection) }
 
     /// The currently selected rows as items, in display order.
-    var selectedItems: [FileItem] { visibleItems.filter { selection.contains($0.id) } }
+    /// What an operation acts on. Normally the rows `selection` names.
+    ///
+    /// The column browser needs a second case. Picking a folder there *opens* it, so
+    /// the pane's `directory` moves to that folder while the keyboard stays in the
+    /// column you picked from (issue 94). The highlighted row is then the folder the
+    /// next column shows — and that folder is not in `visibleItems`, which lists the
+    /// deepest column, so `selection` has no way to name it. Every operation read
+    /// empty: a folder you could see highlighted could not be renamed, trashed,
+    /// copied or tagged (Till, 2026-10-25 — "i can not edit the files").
+    ///
+    /// Deliberately derived rather than stored: the highlight already *is* the chain
+    /// (`ColumnChain.selectedChild`), and a second source of truth for "what is
+    /// picked" is how the browser's highlight and the pane's selection drifted apart
+    /// in the first place.
+    var selectedItems: [FileItem] {
+        if displayMode == .columns, let highlighted = columnHighlightedItem { return [highlighted] }
+        return visibleItems.filter { selection.contains($0.id) }
+    }
+
+    /// The folder highlighted in an **ancestor** column, if the keyboard sits in one.
+    /// `nil` in the last column, which carries its own `selection` like any other view.
+    private var columnHighlightedItem: FileItem? {
+        let chain = columnChain
+        let focusKey = Self.columnKey(focusedColumn)
+        guard let index = chain.firstIndex(where: { Self.columnKey($0) == focusKey }),
+              let child = ColumnChain.selectedChild(inColumnAt: index, chain: chain)
+        else { return nil }
+        // Match by path, not `URL ==` — same reason as the browser's own highlight:
+        // the listing says `…/A/` and the chain walker `…/A`.
+        return columnModel(for: chain[index]).visibleItems.first {
+            $0.url.standardizedFileURL.path == child.standardizedFileURL.path
+        }
+    }
 
     /// Distinct tags present across the loaded rows (for the header's filter menu),
     /// first-seen order. Includes custom tags, not just the built-in colors.

@@ -70,6 +70,46 @@ final class ColumnFocusTests: XCTestCase {
         return panel
     }
 
+    // MARK: What an operation acts on
+
+    /// The gap this closes: a folder highlighted in an ancestor column is what the
+    /// user sees picked, so rename / trash / copy / tag must act on it. Before, the
+    /// pane's `selection` could not name it and every operation read empty.
+    func testHighlightedFolderInAncestorColumnIsWhatOperationsSee() async {
+        let panel = await loaded()
+        panel.displayMode = .columns
+        panel.pickInColumn([panel.visibleItems.first(where: { $0.name == "A" })!.id], at: root)
+        await settle(panel, untilRowNamed: "A2")
+
+        XCTAssertEqual(panel.selectedItems.map(\.name), ["A"],
+                       "the highlighted folder must be the thing an operation acts on")
+    }
+
+    /// Stepping onward keeps the rule honest: the focus moves, so does the target.
+    func testOperationTargetFollowsTheFocusedColumn() async {
+        let panel = await loaded()
+        panel.displayMode = .columns
+        panel.pickInColumn([panel.visibleItems.first(where: { $0.name == "A" })!.id], at: root)
+        await settle(panel, untilRowNamed: "A2")
+        panel.pickInColumn([panel.columnModel(for: folderA).visibleItems
+            .first(where: { $0.name == "A2" })!.id], at: folderA)
+        await settle(panel)
+
+        XCTAssertEqual(panel.selectedItems.map(\.name), ["A2"])
+    }
+
+    /// The last column is unchanged — files picked there still come from `selection`,
+    /// several at a time.
+    func testLastColumnStillUsesItsOwnSelection() async {
+        let panel = await loaded()
+        panel.displayMode = .columns
+        let ids = Set(panel.visibleItems.filter { !$0.isDirectory }.map(\.id))
+        panel.pickInColumn(ids, at: root)
+        await settle(panel)
+
+        XCTAssertEqual(panel.selectedItems.map(\.name), ["x.txt"])
+    }
+
     // MARK: Picking
 
     /// The bug itself: a folder picked in the (only) last column opens as the next
