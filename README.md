@@ -18,8 +18,8 @@ Measured on the 0.2.0 release artifact:
 | | Size |
 |---|---|
 | Download (zip) | 3.1 MB |
-| Installed, universal (Intel + Apple Silicon) | 10.4 MB |
-| Apple Silicon slice of the binary alone | 5.0 MB |
+| Installed, universal (Intel + Apple Silicon) | 10.8 MB |
+| Apple Silicon slice of the binary alone | 5.2 MB |
 
 That is the whole app — no bundled browser engine, no embedded runtime, so none of
 it is framework weight. The only third-party code in the binary is
