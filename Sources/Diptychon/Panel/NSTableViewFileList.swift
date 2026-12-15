@@ -183,7 +183,7 @@ struct NSTableViewFileList: NSViewRepresentable, FileListView {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
         var parent: NSTableViewFileList
         weak var table: NSTableView?
-        private var displayedIDs: [FileItem.ID] = []
+        private var displayed: [FileItem] = []
         /// Last inline-rename token handled, so a new request edits exactly once.
         private var lastRenameRequest: UUID?
         /// Breaks the AppKit↔SwiftUI selection feedback loop (echo suppression +
@@ -197,12 +197,23 @@ struct NSTableViewFileList: NSViewRepresentable, FileListView {
 
         init(_ parent: NSTableViewFileList) { self.parent = parent }
 
-        /// Reload only when the rows actually changed (avoids reload-mid-click).
+        /// Redraw only what changed (a reload in mid-click loses the click).
         func syncContents(_ table: NSTableView) {
-            let ids = parent.items.map(\.id)
-            if ids != displayedIDs {
-                let isNavigation = !displayedIDs.isEmpty   // not the very first fill
-                displayedIDs = ids
+            let items = parent.items
+            switch ListRedraw.from(displayed, to: items) {
+            case .nothing:
+                break
+            case .rows(var rows):
+                // Same files, new content: a tag, a size, a date. Only those rows, so
+                // the selection stays as it is. A row under inline rename is left
+                // alone; redrawing it would end the edit.
+                displayed = items
+                if table.editedRow >= 0 { rows.remove(table.editedRow) }
+                table.reloadData(forRowIndexes: rows,
+                                 columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+            case .everything:
+                let isNavigation = !displayed.isEmpty   // not the very first fill
+                displayed = items
                 // A reload can move/clear the table's selection (rows vanished);
                 // that is NOT user input and must never publish back into the
                 // model — it would overwrite a fresh model-side selection (the
@@ -880,5 +891,20 @@ extension FinderTagColor {
             }
             return true
         }
+    }
+}
+
+/// What a file list has to redraw when its rows change.
+enum ListRedraw: Equatable {
+    case nothing
+    /// The same files in the same order. These rows show something else now.
+    case rows(IndexSet)
+    /// Other files, or another order.
+    case everything
+
+    static func from(_ shown: [FileItem], to items: [FileItem]) -> ListRedraw {
+        guard shown.count == items.count, zip(shown, items).allSatisfy({ $0.id == $1.id }) else { return .everything }
+        let changed = IndexSet(items.indices.filter { shown[$0] != items[$0] })
+        return changed.isEmpty ? .nothing : .rows(changed)
     }
 }

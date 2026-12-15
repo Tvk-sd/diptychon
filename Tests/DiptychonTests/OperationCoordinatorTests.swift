@@ -6,17 +6,21 @@ import XCTest
 /// Qualified as `Diptychon.Operation` to avoid Foundation's `Operation` (NSOperation).
 private final class FakeOperation: Diptychon.Operation {
     let title = "Fake"
-    let isUndoable: Bool
-    let revertError: Error?
+    var applyError: Error?
+    var revertError: Error?
     private(set) var applied = 0
     private(set) var reverted = 0
 
-    init(isUndoable: Bool = true, revertError: Error? = nil) {
-        self.isUndoable = isUndoable
+    init(applyError: Error? = nil, revertError: Error? = nil) {
+        self.applyError = applyError
         self.revertError = revertError
     }
 
-    func apply(progress: @escaping (Double) -> Void) async throws { applied += 1; progress(1) }
+    func apply(progress: @escaping (Double) -> Void) async throws {
+        if let applyError { throw applyError }
+        applied += 1
+        progress(1)
+    }
     func revert() async throws {
         if let revertError { throw revertError }
         reverted += 1
@@ -64,7 +68,7 @@ final class OperationCoordinatorTests: XCTestCase {
     func testUndoAndRedoEmitLegibleToasts() async {
         let coordinator = OperationCoordinator()
         var toasts: [String] = []
-        coordinator.onUndoRedoToast = { text, _ in toasts.append(text) }
+        coordinator.onToast = { text, _ in toasts.append(text) }
 
         let ran = expectation(description: "run")
         coordinator.onOperationSettled = { ran.fulfill() }
@@ -86,21 +90,20 @@ final class OperationCoordinatorTests: XCTestCase {
         XCTAssertTrue(toasts.last!.contains("Redone") && toasts.last!.contains("Fake"))
     }
 
-    func testNonUndoableUndoToastsThatItCannotBeUndone() async {
+    /// Issue 103: when an Operation fails and its partial work cannot be taken back
+    /// either, the leftovers must stay reachable with ⌘Z.
+    func testFailedRunThatCannotRollBackStaysUndoable() async {
         let coordinator = OperationCoordinator()
+        var toast: String?
+        coordinator.onToast = { text, _ in toast = text }
         let ran = expectation(description: "run")
         coordinator.onOperationSettled = { ran.fulfill() }
-        coordinator.run(FakeOperation(isUndoable: false))
+        coordinator.run(FakeOperation(applyError: CocoaError(.fileWriteOutOfSpace),
+                                      revertError: CocoaError(.fileWriteFileExists)))
         await fulfillment(of: [ran], timeout: 1)
-        // undo() settles again synchronously; drop the hook so it can't re-fulfill
-        // `ran` (a second fulfill() is an XCTest API violation and crashes the run).
-        coordinator.onOperationSettled = {}
 
-        var toast: String?
-        coordinator.onUndoRedoToast = { text, _ in toast = text }
-        coordinator.undo()   // non-undoable path is synchronous
-        XCTAssertTrue(toast?.contains("Can’t undo") == true,
-                      "an overwrite never claims it was undone")
+        XCTAssertTrue(toast?.contains("failed") == true, "a failed run says so, got: \(toast ?? "nil")")
+        XCTAssertTrue(coordinator.canUndo, "what could not be rolled back stays undoable")
     }
 
     /// Issue 52: a failed revert must never claim "Undone". The op stays on the
@@ -113,7 +116,7 @@ final class OperationCoordinatorTests: XCTestCase {
         await fulfillment(of: [ran], timeout: 1)
 
         var toast: String?
-        coordinator.onUndoRedoToast = { text, _ in toast = text }
+        coordinator.onToast = { text, _ in toast = text }
         let undone = expectation(description: "undo settled")
         coordinator.onOperationSettled = { undone.fulfill() }
         coordinator.undo()
@@ -143,5 +146,52 @@ final class OperationCoordinatorTests: XCTestCase {
         coordinator.redo() // nothing to redo
 
         XCTAssertEqual(count, 0, "nothing changed → no refresh")
+    }
+
+    /// A redo that fails and cannot be rolled back has left something on disk. That
+    /// must stay reachable with ⌘Z, not sit on the redo stack.
+    func testFailedRedoThatCannotRollBackStaysUndoable() async {
+        let coordinator = OperationCoordinator()
+        let op = FakeOperation()
+        let setUp: [() -> Void] = [{ coordinator.run(op) }, { coordinator.undo() }]
+        for step in setUp {
+            let settled = expectation(description: "settled")
+            coordinator.onOperationSettled = { settled.fulfill() }
+            step()
+            await fulfillment(of: [settled], timeout: 1)
+        }
+        op.applyError = CocoaError(.fileWriteOutOfSpace)
+        op.revertError = CocoaError(.fileWriteFileExists)
+
+        let redone = expectation(description: "redo settled")
+        coordinator.onOperationSettled = { redone.fulfill() }
+        coordinator.redo()
+        await fulfillment(of: [redone], timeout: 1)
+
+        XCTAssertTrue(coordinator.canUndo, "the leftovers of the failed redo stay undoable")
+        XCTAssertFalse(coordinator.canRedo)
+    }
+
+    /// One step that can never be undone (its Trash was emptied, say) must not lock
+    /// away every older step. The second ⌘Z on it skips it.
+    func testSecondFailedUndoSkipsTheStepAndReachesOlderOnes() async {
+        let coordinator = OperationCoordinator()
+        var toasts: [String] = []
+        coordinator.onToast = { text, _ in toasts.append(text) }
+        let older = FakeOperation()
+        let stuck = FakeOperation(revertError: CocoaError(.fileNoSuchFile))
+        let steps: [() -> Void] = [{ coordinator.run(older) }, { coordinator.run(stuck) },
+                                   { coordinator.undo() }, { coordinator.undo() }, { coordinator.undo() }]
+        for step in steps {
+            let settled = expectation(description: "settled")
+            coordinator.onOperationSettled = { settled.fulfill() }
+            step()
+            await fulfillment(of: [settled], timeout: 1)
+        }
+
+        XCTAssertTrue(toasts[0].contains("Couldn’t undo"), "first try: refused, kept. got: \(toasts)")
+        XCTAssertTrue(toasts[1].contains("Skipped"), "second try: skipped, and said so. got: \(toasts)")
+        XCTAssertTrue(toasts[2].contains("Undone"), "the older step is reachable again. got: \(toasts)")
+        XCTAssertFalse(coordinator.canUndo)
     }
 }

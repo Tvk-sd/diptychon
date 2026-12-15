@@ -39,11 +39,18 @@ final class GadgetStore {
     // MARK: - First-run confirmation (decision B)
 
     func needsFirstRunConfirmation(_ gadget: Gadget) -> Bool {
-        gadget.type == .executable && !confirmedRuns.contains(gadget.id)
+        gadget.type == .executable && !confirmedRuns.contains(Self.confirmationKey(gadget))
+    }
+
+    /// The user confirmed one command line, not a name. A gadget whose target or
+    /// arguments were edited since runs something else, so it asks again.
+    private static func confirmationKey(_ gadget: Gadget) -> String {
+        ([gadget.id, gadget.target, gadget.workingDirectory ?? ""] + (gadget.args ?? []))
+            .joined(separator: "\u{1F}")
     }
 
     func markConfirmed(_ gadget: Gadget) {
-        confirmedRuns.insert(gadget.id)
+        confirmedRuns.insert(Self.confirmationKey(gadget))
         defaults.set(Array(confirmedRuns).sorted(), forKey: Self.confirmedKey)
     }
 

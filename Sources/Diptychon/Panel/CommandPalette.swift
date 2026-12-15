@@ -110,10 +110,13 @@ enum CommandCatalog {
     static func filter(_ query: String, in commands: [PaletteCommand]) -> [PaletteCommand] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return commands }
-        return commands.enumerated()
-            .compactMap { idx, c in fuzzyScore(trimmed, c.title).map { (c, $0, idx) } }
-            .sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.2 < $1.2 } // score asc, then declared order
-            .map(\.0)
+        let scored: [(command: PaletteCommand, score: Int, order: Int)] = commands.enumerated()
+            .compactMap { order, command in
+                fuzzyScore(trimmed, command.title).map { (command, $0, order) }
+            }
+        return scored
+            .sorted { ($0.score, $0.order) < ($1.score, $1.order) } // score asc, then declared order
+            .map(\.command)
     }
 
     /// Subsequence fuzzy score: every char of `query` must appear in `title` in

@@ -3,7 +3,7 @@ import XCTest
 
 /// `CopyOperation` overwrite safety. The dangerous case: pasting a file into the
 /// folder it already lives in and choosing Overwrite — `dest == src`, so a naive
-/// remove-then-copy destroys the file (and overwrite is not undoable, ADR-0004).
+/// remove-then-copy destroys the file.
 final class CopyOverwriteTests: XCTestCase {
     private var dir: URL!
 
@@ -28,7 +28,6 @@ final class CopyOverwriteTests: XCTestCase {
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "self-overwrite must not delete the file")
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "keep me", "contents unchanged")
-        XCTAssertTrue(op.isUndoable, "a self-overwrite no-op did not destroy anything, so it stays undoable")
     }
 
     /// The real paste path round-trips the source URL through `NSPasteboard`, which
@@ -68,12 +67,18 @@ final class CopyOverwriteTests: XCTestCase {
     }
 
     func testCopyIntoSubfolderStillOverwrites() async throws {
-        // A real overwrite (different location, same name) must still replace.
+        // A real overwrite (different location, same name) must still replace. The
+        // replaced file goes to the Trash, so it gets a name this test can find there.
+        let name = "note-\(UUID().uuidString).txt"
         let sub = dir.appendingPathComponent("sub")
         try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
-        let src = try makeFile("note.txt", contents: "new")
-        let existing = sub.appendingPathComponent("note.txt")
+        let src = try makeFile(name, contents: "new")
+        let existing = sub.appendingPathComponent(name)
         try Data("old".utf8).write(to: existing)
+        addTeardownBlock {
+            let trash = try FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+            try? FileManager.default.removeItem(at: trash.appendingPathComponent(name))
+        }
 
         let op = CopyOperation(sources: [src], destinationDirectory: sub, resolution: .overwrite)
         try await op.apply { _ in }

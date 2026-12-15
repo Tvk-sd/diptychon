@@ -30,7 +30,6 @@ final class WorkspaceModel {
     struct RenameRequest: Identifiable {
         let id = UUID()
         let items: [FileItem]
-        let directory: URL
     }
 
     /// The one modal that can be presented at a time. Collision shows as a
@@ -82,12 +81,14 @@ final class WorkspaceModel {
 
     /// Flash a toast and schedule its dismissal. A newer toast supersedes the timer
     /// (each toast clears only itself).
-    private func showActivityToast(_ text: String, systemImage: String) {
+    func showActivityToast(_ text: String, systemImage: String) {
         let toast = ActivityToast(text: text, systemImage: systemImage)
         activityToast = toast
         toastDismissTask?.cancel()
         toastDismissTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.2))
+            // A problem carries a reason, and a reason takes longer to read.
+            let isProblem = systemImage == OperationCoordinator.problemImage
+            try? await Task.sleep(for: .seconds(isProblem ? 6 : 2.2))
             guard !Task.isCancelled else { return }
             if self?.activityToast?.id == toast.id { self?.activityToast = nil }
         }
@@ -233,6 +234,7 @@ final class WorkspaceModel {
     /// `~/Library/Application Support/Diptychon/gadgets.json` and surfaced in the
     /// command palette (see `WorkspaceModel+Gadgets`).
     let gadgetStore = GadgetStore()
+    @ObservationIgnored var gadgetProblemsReported = false
 
     /// Whether the right file panel is shown (issue 13). Defaults to true (a
     /// registered default in `DiptychonApp`). Hiding it forces the Active Panel to
@@ -273,7 +275,13 @@ final class WorkspaceModel {
         // by UI tests and dev). Like the `-sidebarVisible`/`-previewVisible` launch
         // args that override persisted UserDefaults flags, it disables restore *and*
         // save, so persisted state never leaks into an overridden launch.
-        let persistenceEnabled = ProcessInfo.processInfo.environment["DIPTYCHON_DIR"] == nil
+        //
+        // The unit tests are hosted in this app under the real bundle ID. Without the
+        // second check the test host would reopen, and later overwrite, the workspace
+        // of whoever runs the tests.
+        let environment = ProcessInfo.processInfo.environment
+        let persistenceEnabled = environment["DIPTYCHON_DIR"] == nil
+            && environment["XCTestConfigurationFilePath"] == nil
         self.persistenceEnabled = persistenceEnabled
         let saved = persistenceEnabled ? WorkspaceStateStore.load() : nil
         let home = URL.startDirectory
@@ -327,13 +335,20 @@ final class WorkspaceModel {
 
         // One place decides when the UI re-lists: every Operation that settles
         // (run/undo/redo) refreshes both Panels. No per-call closure to forget.
-        coordinator.onOperationSettled = { [weak self] in self?.refreshBoth() }
+        coordinator.onOperationSettled = { [weak self] in
+            guard let self else { return }
+            self.refreshBoth()
+            if case .tags = self.presentedSheet { Task { await self.loadTagsOnDisk() } }
+        }
         // A new op un-dismisses the Activity pane: closing it applied to that copy,
         // not to every copy from now on.
         coordinator.onOperationStarted = { [weak self] in self?.activityPanelDismissed = false }
-        // Make undo/redo legible with a transient toast (issue 18, Tier 1).
-        coordinator.onUndoRedoToast = { [weak self] text, image in
-            self?.showActivityToast(text, systemImage: image)
+        // Make undo/redo legible with a transient toast (issue 18, Tier 1), and say
+        // so when an Operation failed or did not start (issue 103).
+        coordinator.onToast = { [weak self] text, image in
+            guard let self else { return }
+            self.showActivityToast(text, systemImage: image)
+            if image == OperationCoordinator.problemImage, case .tags = self.presentedSheet { self.tagProblem = text }
         }
         // NOTE: save-side persistence (debounced change tracking + terminate flush) is
         // NOT started here — it's started from the view's `.onAppear` via
@@ -350,7 +365,8 @@ final class WorkspaceModel {
 
     // MARK: - State persistence (issue 41)
 
-    /// False under a `DIPTYCHON_DIR` launch override (tests/dev): don't restore or save.
+    /// False under a `DIPTYCHON_DIR` launch override and inside the unit-test host:
+    /// don't restore or save.
     private let persistenceEnabled: Bool
     /// Guards `startPersistence()` so the save path arms once, only for the rendered
     /// instance (see `startPersistence`). `@ObservationIgnored`: never a view dependency.
@@ -481,6 +497,7 @@ final class WorkspaceModel {
     /// terminate flush — a discarded `@State` throwaway never appears, so it never saves
     /// (and can't clobber the real snapshot on quit). Idempotent: re-appear is a no-op.
     func startPersistence() {
+        reportGadgetLoadProblems()
         guard persistenceEnabled, !persistenceStarted else { return }
         persistenceStarted = true
         trackChangesForSave()
@@ -625,14 +642,25 @@ final class WorkspaceModel {
     /// Handle a raw key event (from the local monitor). Returns true if consumed.
     func handleKeyDown(_ event: NSEvent) -> Bool {
         guard let action = HotkeyManager.shared.action(for: event) else { return false }
-        // ⎋ clears the selection, but only when nothing modal is up — otherwise leave
-        // Esc for the open sheet/dialog to consume (close on Esc). Don't swallow it.
-        if case .selectNone = action, presentedSheet != nil { return false }
+        guard canPerform(action) else { return false }
         // Plain ⌫ only means "unstage" while Staging holds focus — elsewhere don't
         // swallow it, so it stays free for the file panels.
         if case .removeFromStaging = action, !stagingFocused { return false }
         perform(action)
         return true
+    }
+
+    /// While a sheet or dialog is up, the keyboard and the menu bar belong to it: Esc
+    /// closes it, Return confirms it, and nothing acts on the file panels behind it.
+    /// The tag sheet stays open while you toggle, so undo and redo work there, and the
+    /// palette's own command closes it.
+    func canPerform(_ action: AppAction) -> Bool {
+        switch presentedSheet {
+        case nil: true
+        case .tags: action == .undo || action == .redo
+        case .palette: action == .openPalette
+        default: false
+        }
     }
 
     func perform(_ action: AppAction) {
@@ -910,7 +938,45 @@ final class WorkspaceModel {
 
     private func beginTagging() {
         guard !operationSourceURLs.isEmpty else { return }   // excludes missing staged items
+        tagsOnDisk = [:]
+        tagsLoaded = false
+        tagProblem = nil
         presentedSheet = .tags
+    }
+
+    /// The tags of the tag sheet's items as they are on disk. The sheet reads them
+    /// when it opens and after every Operation, because the list can be behind: it
+    /// never reads the tags of the Desktop, Documents and Downloads rows (issue 77),
+    /// and it does not see a tag that another app added.
+    private(set) var tagsOnDisk: [URL: [FinderTag]] = [:]
+
+    /// False from the moment the tag sheet opens until its first read of the tags
+    /// has come back. For a protected folder that read waits on the macOS consent
+    /// question, for as long as the user leaves it open. A tag change started in
+    /// that time would wait on the same question, with nothing to show for it, and
+    /// would hold up every other Operation behind it. So until then the sheet takes
+    /// no tag change, and says what it is waiting for.
+    private(set) var tagsLoaded = false
+
+    /// Why the last tag change in the open tag sheet did not happen. The workspace's
+    /// toast is behind the sheet and gone after a few seconds, so the sheet shows
+    /// this instead, until the next tag change.
+    private(set) var tagProblem: String?
+
+    /// What the tag sheet shows for `item`: the tags on disk once they are read, and
+    /// the list's tags for the moment before that.
+    func sheetTags(for item: FileItem) -> [FinderTag] { tagsOnDisk[item.url] ?? item.tags }
+
+    /// Off the main thread: the first read of a protected folder waits for the
+    /// user's answer to the macOS privacy prompt.
+    func loadTagsOnDisk() async {
+        let urls = operationSourceURLs
+        tagsOnDisk = await Task.detached(priority: .userInitiated) {
+            Dictionary(urls.map { ($0, FinderTag.read(from: $0)) }, uniquingKeysWith: { first, _ in first })
+        }.value
+        tagsLoaded = true
+        // The list shows no tag dot for a protected folder until this has happened.
+        LocalDirectorySource.rememberTagConsent(for: urls)
     }
 
     /// Custom (non-built-in) tags already in use across either panel, so the
@@ -929,40 +995,39 @@ final class WorkspaceModel {
     }
 
     /// Toggle a tag across the Active selection: remove it if every selected item
-    /// already has it, otherwise add it to all. One undoable `SetTagsOperation`.
+    /// already has it, otherwise add it to all. One undoable `SetTagsOperation`, which
+    /// decides between the two from the tags on disk.
     func toggleTag(_ tag: FinderTag) {
-        let items = operationSourceModel.selectedItems.filter { !$0.isMissing }
-        guard !items.isEmpty else { return }
-        let onAll = items.allSatisfy { $0.tags.contains { $0.name == tag.name } }
-        let targets: [(url: URL, newTags: [FinderTag])] = items.map { item in
-            var tags = item.tags.filter { $0.name != tag.name } // drop existing copy first
-            if !onAll { tags.append(tag) }                       // add unless removing
-            return (item.url, tags)
-        }
-        let op = SetTagsOperation(targets: targets)
-        coordinator.run(op)
+        let urls = operationSourceURLs
+        guard tagsLoaded, !urls.isEmpty else { return }
+        tagProblem = nil
+        coordinator.run(SetTagsOperation(urls: urls, toggling: tag))
     }
 
     // MARK: - Inline rename (issue 11)
 
     /// Commit an in-place rename of a single item to `newName`. Returns false (so
-    /// the list reverts the cell) on an empty/unchanged name or a collision; true
-    /// when a (one-step, undoable) `RenameOperation` was started.
+    /// the list reverts the cell) on an unusable or unchanged name, a collision, or
+    /// when another Operation is still running; true when a (one-step, undoable)
+    /// `RenameOperation` was started.
     @discardableResult
     func renameInline(_ item: FileItem, to newName: String) -> Bool {
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != item.name else { return false }
-        let dest = item.url.deletingLastPathComponent().appendingPathComponent(trimmed)
-        // Reject a collision (no overwrite). A case-only rename of the same file on
-        // a case-insensitive volume is allowed (mirrors issue 07's fix).
-        let caseOnlySelfRename = trimmed.lowercased() == item.name.lowercased()
-        if FileManager.default.fileExists(atPath: dest.path), !caseOnlySelfRename {
+        guard newName.trimmingCharacters(in: .whitespacesAndNewlines) != item.name else { return false }
+        guard let name = RenamePlan.diskName(typed: newName, for: item) else {
             NSSound.beep()
             return false
         }
-        let op = RenameOperation(renames: [(from: item.url, to: dest)])
-        coordinator.run(op)
-        return true
+        let onDisk = item.url.lastPathComponent
+        guard name != onDisk else { return false }
+        let dest = item.url.deletingLastPathComponent().appendingPathComponent(name)
+        // Reject a collision (no overwrite). A case-only rename of the same file on
+        // a case-insensitive volume is allowed (mirrors issue 07's fix).
+        let caseOnlySelfRename = name.lowercased() == onDisk.lowercased()
+        if itemExists(at: dest), !caseOnlySelfRename {
+            NSSound.beep()
+            return false
+        }
+        return coordinator.run(RenameOperation(renames: [(from: item.url, to: dest)]))
     }
 
     // MARK: - Batch rename
@@ -970,19 +1035,15 @@ final class WorkspaceModel {
     private func beginRename() {
         let items = activeModel.selectedItems
         guard !items.isEmpty else { return }
-        presentedSheet = .rename(RenameRequest(items: items, directory: activeModel.directory))
+        presentedSheet = .rename(RenameRequest(items: items))
     }
 
     /// Apply the sheet's computed new names as one undoable `RenameOperation`.
     func commitRename(_ request: RenameRequest, newNames: [String]) {
-        let renames: [(from: URL, to: URL)] = zip(request.items, newNames).compactMap { item, name in
-            guard name != item.name, !name.isEmpty else { return nil } // skip unchanged
-            return (from: item.url, to: request.directory.appendingPathComponent(name))
-        }
+        let renames = RenamePlan.renames(items: request.items, newNames: newNames)
         presentedSheet = nil
         guard !renames.isEmpty else { return }
-        let op = RenameOperation(renames: renames)
-        coordinator.run(op)
+        coordinator.run(RenameOperation(renames: renames))
     }
 
     // MARK: - Drag & drop (routed through the same write Operations)
@@ -1045,12 +1106,13 @@ final class WorkspaceModel {
 
     // MARK: - Duplicate / Trash / Create
 
-    /// Duplicate = copy into the same directory with rename ("name 2").
+    /// Duplicate = a copy beside each source, under a "name 2" name. Beside the
+    /// source, not in the panel's folder: under a search or a filter the selected
+    /// rows come from several folders.
     private func duplicateSelection() {
-        let sources = activeModel.selectionURLs
+        let sources = operationSourceURLs
         guard !sources.isEmpty else { return }
-        let op = CopyOperation(sources: sources, destinationDirectory: activeModel.directory, resolution: .rename)
-        coordinator.run(op)
+        coordinator.run(CopyOperation(duplicating: sources))
     }
 
     private func trashSelection() {

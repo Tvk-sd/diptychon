@@ -115,3 +115,51 @@ private func directoryIsCaseInsensitive(_ directory: URL) -> Bool {
         .volumeSupportsCaseSensitiveNames ?? false
     return !caseSensitive
 }
+
+/// What a rename does on disk. A rename changes the name of an item inside the
+/// folder it is in. The Name column can show less than the name on disk (a hidden
+/// extension, a localized folder name), so every rename starts from `url`, not from
+/// the text the list printed.
+enum RenamePlan {
+    /// A name, not a path: "docs/x" or ".." would move the item instead of renaming it.
+    static func isUsableName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+    }
+
+    /// The on-disk name that text typed over the shown name stands for, or `nil`
+    /// when the text is not a usable name. A hidden extension stays on the file, as
+    /// in Finder, unless the user typed that extension themselves.
+    static func diskName(typed: String, for item: FileItem) -> String? {
+        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isUsableName(name) else { return nil }
+        let onDisk = item.url.lastPathComponent
+        let hidden = item.url.pathExtension
+        let extensionIsHidden = !hidden.isEmpty && onDisk == "\(item.name).\(hidden)"
+        let typedIt = (name as NSString).pathExtension.caseInsensitiveCompare(hidden) == .orderedSame
+        return extensionIsHidden && !typedIt ? "\(name).\(hidden)" : name
+    }
+
+    /// The moves a batch rename makes: each item to its new name in its own folder.
+    /// Items whose name does not change are left out.
+    static func renames(items: [FileItem], newNames: [String]) -> [(from: URL, to: URL)] {
+        zip(items, newNames).compactMap { item, name in
+            guard name != item.url.lastPathComponent else { return nil }
+            return (from: item.url, to: item.url.deletingLastPathComponent().appendingPathComponent(name))
+        }
+    }
+}
+
+/// Indices a batch rename must not apply: names that are not usable, and collisions.
+/// A search or a filter lists items from several folders, so each folder's items are
+/// checked against that folder.
+func renameProblemIndices(items: [FileItem], newNames: [String]) -> Set<Int> {
+    var problems = Set(newNames.indices.filter { !RenamePlan.isUsableName(newNames[$0]) })
+    let byFolder = Dictionary(grouping: items.indices, by: { items[$0].url.deletingLastPathComponent() })
+    for (folder, indices) in byFolder {
+        let collisions = renameCollisionIndices(originals: indices.map { items[$0].url.lastPathComponent },
+                                                newNames: indices.map { newNames[$0] },
+                                                directory: folder)
+        problems.formUnion(collisions.map { indices[$0] })
+    }
+    return problems
+}

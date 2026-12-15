@@ -14,10 +14,12 @@ line and the new one explains what changed.
 | [0005](0005-no-custom-tag-color-registration.md) | Custom tag colors are not registered into Finder's private store |
 | [0010](0010-diptychon-is-free.md) | Diptychon is free |
 | [0011](0011-diptychon-is-mit-licensed.md) | Diptychon is MIT-licensed |
+| [0013](0013-an-operation-never-removes-an-item-for-good.md) | An Operation never removes an item for good |
 
 **On the gaps.** Numbering is continuous in the private working repo. Records
-that turn on go-to-market, pricing experiments or design process are not
-published here, so **0006 to 0009 are absent**. A couple of the published
+that turn on go-to-market, pricing experiments, design process or how the
+private repo is organised are not published here, so **0006 to 0009 and 0012
+are absent**. A couple of the published
 records refer to a withheld one by number; that is why you cannot open it.
 0007 is also superseded — it set a one-time purchase, and
 [0010](0010-diptychon-is-free.md) replaced it with free.

@@ -16,27 +16,37 @@ final class MenuCommands {
     static let shared = MenuCommands()
     private init() {}
 
-    /// Drives `.disabled` on every menu item — observable, unlike the closure.
     /// False until a workspace has connected, so the menu never offers an action
-    /// that would silently do nothing.
+    /// that would silently do nothing. Observable, unlike the closures.
     private(set) var isConnected = false
 
     @ObservationIgnored private var handler: ((AppAction) -> Void)?
+    @ObservationIgnored private var isAllowed: ((AppAction) -> Bool)?
 
     /// Called from `WorkspaceView.onAppear` — **never** from a model's `init`: SwiftUI
     /// builds and discards throwaway `@State` instances, and a discarded one would
     /// register here and then answer for a workspace that is not on screen.
-    func connect(_ handler: @escaping (AppAction) -> Void) {
-        self.handler = handler
+    func connect(canRun: @escaping (AppAction) -> Bool, run: @escaping (AppAction) -> Void) {
+        isAllowed = canRun
+        handler = run
         isConnected = true
     }
 
     func disconnect() {
         handler = nil
+        isAllowed = nil
         isConnected = false
     }
 
-    func run(_ action: AppAction) { handler?(action) }
+    /// Drives `.disabled` on every menu row. A row reads this in its `body`, so the
+    /// row is redrawn when what the workspace's answer depends on changes — an open
+    /// sheet greys the rows that would act on the panels behind it.
+    func canRun(_ action: AppAction) -> Bool { isConnected && isAllowed?(action) == true }
+
+    func run(_ action: AppAction) {
+        guard canRun(action) else { return }
+        handler?(action)
+    }
 }
 
 /// One menu row for an `AppAction`.
@@ -52,7 +62,7 @@ struct ActionMenuItem: View {
 
     var body: some View {
         Button(title) { MenuCommands.shared.run(action) }
-            .disabled(!MenuCommands.shared.isConnected)
+            .disabled(!MenuCommands.shared.canRun(action))
     }
 
     private var title: String {

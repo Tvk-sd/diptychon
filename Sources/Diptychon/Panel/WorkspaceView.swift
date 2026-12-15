@@ -30,7 +30,11 @@ struct WorkspaceView: View {
         // Menu commands are declared on the scene and need a workspace to act on
         // (issue 76). Connected here rather than in an init: SwiftUI discards
         // throwaway @State instances, and one of those must never answer the menu.
-        .onAppear { installMonitors(); model.startPersistence(); MenuCommands.shared.connect { model.perform($0) } }
+        .onAppear {
+            installMonitors()
+            model.startPersistence()
+            MenuCommands.shared.connect(canRun: { model.canPerform($0) }, run: { model.perform($0) })
+        }
         .onDisappear { removeMonitors(); MenuCommands.shared.disconnect() }
         // Folders/files opened from outside (Dock drop, `open`, Launch Services
         // when Diptychon is the user's default folder viewer). SwiftUI's own
@@ -51,7 +55,7 @@ struct WorkspaceView: View {
                                  set: { if !$0 { model.presentedSheet = nil } }),
             presenting: model.pendingCollision
         ) { pending in
-            Button("Overwrite (cannot be undone)", role: .destructive) {
+            Button("Replace", role: .destructive) {
                 model.resolvePendingWrite(pending, resolution: .overwrite)
             }
             Button("Keep Both") { model.resolvePendingWrite(pending, resolution: .rename) }
@@ -59,7 +63,8 @@ struct WorkspaceView: View {
             Button("Cancel", role: .cancel) { model.presentedSheet = nil }
         } message: { pending in
             Text("\(pending.collisionCount) item(s) with the same name already exist. "
-                 + "Overwriting destroys the originals and cannot be undone.")
+                 + "Replace moves the existing items to the Trash. A replaced folder is "
+                 + "not merged. ⌘Z brings them back.")
         }
         .sheet(item: Binding(get: { model.sheetItem },
                              set: { if $0 == nil { model.presentedSheet = nil } })) { sheet in
@@ -67,7 +72,6 @@ struct WorkspaceView: View {
             case .rename(let request):
                 BatchRenameSheet(
                     items: request.items,
-                    directory: request.directory,
                     onCommit: { newNames in model.commitRename(request, newNames: newNames) },
                     onCancel: { model.presentedSheet = nil }
                 )
@@ -436,6 +440,10 @@ struct WorkspaceView: View {
                 // below would read a click in its right half as "activate the right
                 // Panel". Hit-tested, not measured — the terminal's height is dynamic.
                 if model.terminal.containsClick(event) { return event }
+                // A sheet is a window of its own. Measured against the panel layout, a
+                // click on its left or right half would switch the Active Panel, and
+                // the tag sheet would then act on the other panel's selection.
+                if model.presentedSheet != nil { return event }
                 guard let window = event.window, let contentView = window.contentView else {
                     return event
                 }

@@ -42,6 +42,6 @@ _Avoid_: label, marker, custom tag
 
 **Operation**:
 A file action the user performs (move, rename, delete-to-trash, copy). Each
-Operation knows its own inverse so it can be undone, except overwrites, which
-destroy the original and cannot be reversed.
+Operation knows its own inverse so it can be undone. An Operation never removes an
+item for good: what has to make room goes to the Trash (ADR 0013).
 _Avoid_: command, action, task

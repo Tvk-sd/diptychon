@@ -10,6 +10,8 @@ struct TagPickerSheet: View {
     /// New-tag composer state (slice 5 / AC3).
     @State private var newName = ""
     @State private var newColor: FinderTagColor = .none
+    /// The first read of the tags has been out for a noticeable time.
+    @State private var waitingLong = false
 
     var body: some View {
         let items = model.operationSourceModel.selectedItems
@@ -32,9 +34,28 @@ struct TagPickerSheet: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            .disabled(!model.tagsLoaded)
 
             Divider()
             newTagComposer
+                .disabled(!model.tagsLoaded)
+
+            if !model.tagsLoaded && waitingLong {
+                Label("macOS is asking whether Diptychon may use this folder. Answer its question to go on.",
+                      systemImage: "hourglass")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("tag-waiting")
+            }
+
+            if let problem = model.tagProblem {
+                Label(problem, systemImage: OperationCoordinator.problemImage)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("tag-problem")
+            }
 
             HStack {
                 Spacer()
@@ -44,6 +65,11 @@ struct TagPickerSheet: View {
         }
         .padding(20)
         .frame(width: 300)
+        .task { await model.loadTagsOnDisk() }
+        .task {
+            try? await Task.sleep(for: .milliseconds(700))
+            waitingLong = true
+        }
     }
 
     /// Create a brand-new tag (name + optional built-in color) and apply it to the
@@ -56,17 +82,11 @@ struct TagPickerSheet: View {
                 Button { newColor = .none } label: { Label("No Color", systemImage: "circle") }
                 ForEach(FinderTag.standard, id: \.name) { tag in
                     Button { newColor = tag.color } label: {
-                        Label {
-                            Text(tag.name)
-                        } icon: {
-                            Image(systemName: "circle.fill")
-                                .foregroundStyle(Color(nsColor: tag.color.nsColor ?? .secondaryLabelColor))
-                        }
+                        Label { Text(tag.name) } icon: { Self.swatch(tag.color) }
                     }
                 }
             } label: {
-                Image(systemName: "circle.fill")
-                    .foregroundStyle(Color(nsColor: newColor.nsColor ?? .secondaryLabelColor))
+                Self.swatch(newColor)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -83,6 +103,25 @@ struct TagPickerSheet: View {
         }
     }
 
+    /// A colour dot for a menu. A menu draws an SF Symbol as a template, in one
+    /// colour, whatever `foregroundStyle` says. A drawn image that is not a template
+    /// keeps its own colour. No colour is a ring.
+    private static func swatch(_ color: FinderTagColor) -> Image {
+        let image = NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+            let dot = NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1))
+            if let fill = color.nsColor {
+                fill.setFill()
+                dot.fill()
+            } else {
+                NSColor.secondaryLabelColor.setStroke()
+                dot.stroke()
+            }
+            return true
+        }
+        image.isTemplate = false
+        return Image(nsImage: image)
+    }
+
     private func addNewTag() {
         let name = newName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
@@ -92,8 +131,8 @@ struct TagPickerSheet: View {
     }
 
     private func tagRow(_ tag: FinderTag, items: [FileItem]) -> some View {
-        let onAll = !items.isEmpty && items.allSatisfy { $0.tags.contains { $0.name == tag.name } }
-        let onSome = items.contains { $0.tags.contains { $0.name == tag.name } }
+        let onAll = !items.isEmpty && items.allSatisfy { model.sheetTags(for: $0).contains { $0.name == tag.name } }
+        let onSome = items.contains { model.sheetTags(for: $0).contains { $0.name == tag.name } }
         let symbol = onAll ? "checkmark.circle.fill" : (onSome ? "minus.circle.fill" : "circle")
         return Button {
             model.toggleTag(tag)

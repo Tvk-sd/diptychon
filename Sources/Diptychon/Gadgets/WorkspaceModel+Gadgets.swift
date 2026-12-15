@@ -64,6 +64,16 @@ extension WorkspaceModel {
         }
     }
 
+    /// A gadget that fails to load is missing from the palette. Say so once at launch,
+    /// or the user looks for a command that is not there with no hint why.
+    func reportGadgetLoadProblems() {
+        let count = gadgetStore.loadErrors.count
+        guard count > 0, !gadgetProblemsReported else { return }
+        gadgetProblemsReported = true
+        showActivityToast("\(count) gadget\(count == 1 ? "" : "s") couldn’t be loaded — run “Gadgets: Reload” for the reason",
+                          systemImage: OperationCoordinator.problemImage)
+    }
+
     /// Re-read the config and tell the user what happened — the feedback loop
     /// for hand-editing (errors would otherwise vanish silently).
     private func reloadGadgets() {

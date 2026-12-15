@@ -6,7 +6,6 @@ import XCTest
 /// Foundation's `Operation` (NSOperation).
 private final class FakeOperation: Diptychon.Operation {
     let title = "Fake"
-    let isUndoable = true
     func apply(progress: @escaping (Double) -> Void) async throws { progress(1) }
     func revert() async throws {}
 }

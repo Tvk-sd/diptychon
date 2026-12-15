@@ -26,7 +26,7 @@ final class SetTagsOperationTests: XCTestCase {
         let a = try makeFile("a.txt")               // starts untagged
         let b = try makeFile("b.txt", tags: [blue]) // starts with Blue
 
-        let op = SetTagsOperation(targets: [(a, [red]), (b, [red, blue])])
+        let op = SetTagsOperation(urls: [a, b], toggling: red)
         try await op.apply { _ in }
 
         XCTAssertEqual(FinderTag.read(from: a), [red])
@@ -36,5 +36,45 @@ final class SetTagsOperationTests: XCTestCase {
 
         XCTAssertEqual(FinderTag.read(from: a), [], "revert restores untagged")
         XCTAssertEqual(FinderTag.read(from: b), [blue], "revert restores the prior tag set")
+    }
+
+    /// Issue 103, finding 11. The list can be behind the disk: it never reads the tags
+    /// of Desktop, Documents and Downloads, and it misses a tag added in Finder since.
+    func testAddingATagKeepsTagsTheListNeverSaw() async throws {
+        let red = FinderTag(name: "Red", color: .red)
+        let blue = FinderTag(name: "Blue", color: .blue)
+        let file = try makeFile("a.txt", tags: [blue])
+
+        let op = SetTagsOperation(urls: [file], toggling: red)
+        try await op.apply { _ in }
+
+        XCTAssertEqual(Set(FinderTag.read(from: file)), [red, blue], "Blue was on disk and stays")
+
+        try await op.revert()
+        XCTAssertEqual(FinderTag.read(from: file), [blue])
+    }
+
+    func testRemovingATagLeavesTheOthers() async throws {
+        let red = FinderTag(name: "Red", color: .red)
+        let blue = FinderTag(name: "Blue", color: .blue)
+        let file = try makeFile("a.txt", tags: [red, blue])
+
+        try await SetTagsOperation(urls: [file], toggling: red).apply { _ in }
+
+        XCTAssertEqual(FinderTag.read(from: file), [blue])
+    }
+
+    func testUndoTakesBackOnlyItsOwnTag() async throws {
+        let red = FinderTag(name: "Red", color: .red)
+        let blue = FinderTag(name: "Blue", color: .blue)
+        let green = FinderTag(name: "Green", color: .green)
+        let file = try makeFile("a.txt", tags: [blue])
+        let op = SetTagsOperation(urls: [file], toggling: red)
+        try await op.apply { _ in }
+        try FinderTag.write([blue, red, green], to: file) // Finder adds Green afterwards
+
+        try await op.revert()
+
+        XCTAssertEqual(Set(FinderTag.read(from: file)), [blue, green], "undo removes Red and nothing else")
     }
 }

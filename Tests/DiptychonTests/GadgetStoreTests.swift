@@ -75,6 +75,21 @@ final class GadgetStoreTests: XCTestCase {
         XCTAssertFalse(relaunched.needsFirstRunConfirmation(gadget))
     }
 
+    /// Issue 103, finding 21. The user confirmed one command line. An edited gadget
+    /// runs another one under the same id.
+    func testEditedGadgetAsksAgain() throws {
+        try write(oneGadget)
+        let store = GadgetStore(configURL: configURL, defaults: defaults)
+        let gadget = store.gadgets[0]
+        store.markConfirmed(gadget)
+
+        var edited = gadget
+        edited.args = (gadget.args ?? []) + ["--delete"]
+
+        XCTAssertFalse(store.needsFirstRunConfirmation(gadget))
+        XCTAssertTrue(store.needsFirstRunConfirmation(edited), "new arguments were never confirmed")
+    }
+
     func testApplicationGadgetNeverNeedsConfirmation() {
         let store = GadgetStore(configURL: configURL, defaults: defaults)
         let app = Gadget(id: "a", name: "A", type: .application, target: "/Applications/X.app",

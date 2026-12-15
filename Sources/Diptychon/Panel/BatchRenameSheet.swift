@@ -6,7 +6,6 @@ import SwiftUI
 /// (collisions are flagged red in the preview).
 struct BatchRenameSheet: View {
     let items: [FileItem]
-    let directory: URL
     let onCommit: (_ newNames: [String]) -> Void
     let onCancel: () -> Void
 
@@ -41,11 +40,9 @@ struct BatchRenameSheet: View {
         }
     }
 
-    private var originals: [String] { items.map(\.name) }
+    private var originals: [String] { items.map { $0.url.lastPathComponent } }
     private var newNames: [String] { rule.newNames(for: originals) }
-    private var collisions: Set<Int> {
-        renameCollisionIndices(originals: originals, newNames: newNames, directory: directory)
-    }
+    private var collisions: Set<Int> { renameProblemIndices(items: items, newNames: newNames) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -66,7 +63,7 @@ struct BatchRenameSheet: View {
 
             HStack {
                 if !collisions.isEmpty {
-                    Label("\(collisions.count) name collision\(collisions.count == 1 ? "" : "s")",
+                    Label("\(collisions.count) name\(collisions.count == 1 ? "" : "s") can’t be used",
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.red).font(.callout)
                 }

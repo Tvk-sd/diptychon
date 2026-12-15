@@ -242,7 +242,7 @@ cat <<EOF
 
 Next steps (manual, on purpose):
   1. Copy "$FINAL_ZIP" into the site checkout as dist/Diptychon.zip.
-     The site lives in its own repo; set DIPTYCHON_SITE_DIR to point at it.
+     The site is not part of the app; set DIPTYCHON_SITE_DIR to its folder.
        cp "$FINAL_ZIP" "\${DIPTYCHON_SITE_DIR:?set it first}/dist/Diptychon.zip"
   2. Deploy from that directory:  npx wrangler deploy   # bare, no CLI flags
   3. Update every size claim to $MB MB (download) and to the installed size,

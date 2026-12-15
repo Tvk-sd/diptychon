@@ -77,9 +77,9 @@ direction is simply which side is inactive.
 | `⌘Z` | Undo the last operation |
 | `⇧⌘Z` | Redo |
 
-> Undo is multi-level and reversible across move/copy/trash/rename. **Overwrites are
-> the exception** — they destroy the original and cannot be undone; Diptychon tells you
-> so rather than offering a misleading undo.
+> Undo is multi-level and reversible across move/copy/trash/rename. **Replacing an
+> existing item is undoable too** — the replaced item goes to the Trash and `⌘Z` puts
+> it back. A replaced folder is not merged.
 
 ## Tags & staging
 
