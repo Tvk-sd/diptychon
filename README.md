@@ -17,7 +17,7 @@ Measured on the 0.2.0 release artifact:
 
 | | Size |
 |---|---|
-| Download (zip) | 3.1 MB |
+| Download (disk image) | 2.5 MB |
 | Installed, universal (Intel + Apple Silicon) | 10.8 MB |
 | Apple Silicon slice of the binary alone | 5.2 MB |
 

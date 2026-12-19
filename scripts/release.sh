@@ -1,9 +1,10 @@
 #!/bin/bash
 #
-# release.sh — build, sign, notarize and staple Diptychon into a shippable zip.
+# release.sh — build, sign, notarize and staple Diptychon into a shippable disk image.
 #
-# Produces build/release/Diptychon.zip, which is what gets copied into the site
-# checkout and deployed. Placement and deploy are deliberately NOT done here —
+# Produces build/release/Diptychon.dmg (the download: a window with the app and an
+# Applications link to drag it onto) and build/release/Diptychon.zip. The disk
+# image is what gets copied into the site checkout and deployed. Placement and deploy are deliberately NOT done here —
 # see "Next steps" printed at the end.
 #
 # Prerequisites (one-time, interactive):
@@ -28,6 +29,9 @@ SUBMIT_ZIP="$OUT_DIR/Diptychon-submit.zip"
 FINAL_ZIP="$OUT_DIR/Diptychon.zip"
 NOTARY_LOG="$OUT_DIR/notarytool.log"
 SUBMISSION_FILE="$OUT_DIR/last-submission-id.txt"
+FINAL_DMG="$OUT_DIR/Diptychon.dmg"
+DMG_LOG="$OUT_DIR/notarytool-dmg.log"
+DMG_SUBMISSION_FILE="$OUT_DIR/last-dmg-submission-id.txt"
 RELEASE_BRANCH="${RELEASE_BRANCH:-main}"
 
 # --resume picks up an in-flight submission whose poller died (network drop).
@@ -215,12 +219,61 @@ esac
 # via ticket lookup and fails offline.
 
 step "Stapling"
-xcrun stapler staple "$APP"
-xcrun stapler validate "$APP"
+# Apple's ticket service can answer with a retry-after for half an hour after a
+# ticket is issued. A ticket that is already on the bundle needs no second trip.
+if xcrun stapler validate "$APP" >/dev/null 2>&1; then
+  echo "already stapled"
+else
+  xcrun stapler staple "$APP"
+  xcrun stapler validate "$APP"
+fi
 
 step "Re-zipping the stapled app"
 ditto -c -k --keepParent "$APP" "$FINAL_ZIP"
 rm -f "$SUBMIT_ZIP"
+
+# --- 4b. Disk image -----------------------------------------------------------
+# The stapled app plus a link to /Applications, so opening the image shows what
+# to drag where. A plain hdiutil image: no background picture and no icon layout,
+# which would need Finder scripting. ULMO (lzma) is the smallest format, 2.5 MB
+# against 3.7 for the default UDZO; it opens on macOS 10.15+, the app needs 14.
+# The image itself is signed, notarized and
+# stapled too: the stapled app inside is not enough for a first launch offline.
+# Safe to run again: a stapled image from an earlier run is kept.
+
+step "Disk image"
+if [ -f "$FINAL_DMG" ] && xcrun stapler validate "$FINAL_DMG" >/dev/null 2>&1; then
+  echo "already built and stapled: $FINAL_DMG"
+else
+  if [ -s "$DMG_SUBMISSION_FILE" ] && [ -f "$FINAL_DMG" ]; then
+    DMG_ID="$(cat "$DMG_SUBMISSION_FILE")"
+    echo "resuming disk image submission $DMG_ID"
+    set +e
+    xcrun notarytool wait "$DMG_ID" --keychain-profile "$NOTARY_PROFILE" 2>&1 | tee "$DMG_LOG"
+    set -e
+  else
+    STAGE="$(mktemp -d)"
+    ditto "$APP" "$STAGE/Diptychon.app"
+    ln -s /Applications "$STAGE/Applications"
+    rm -f "$FINAL_DMG"
+    hdiutil create -volname Diptychon -srcfolder "$STAGE" -format ULMO -ov "$FINAL_DMG" >/dev/null
+    rm -rf "$STAGE"
+    codesign --force --timestamp --sign "$IDENTITY_HASH" "$FINAL_DMG"
+
+    set +e
+    xcrun notarytool submit "$FINAL_DMG" --keychain-profile "$NOTARY_PROFILE" \
+      --wait 2>&1 | tee "$DMG_LOG"
+    set -e
+    DMG_ID="$(grep -m1 -E '^ +id: ' "$DMG_LOG" | awk '{print $2}')"
+    [ -n "$DMG_ID" ] && printf '%s\n' "$DMG_ID" > "$DMG_SUBMISSION_FILE"
+  fi
+
+  DMG_STATUS="$(grep -E '^ +status: ' "$DMG_LOG" | tail -1 | awk '{print $2}')"
+  [ "$DMG_STATUS" = "Accepted" ] || fail "disk image notarization: '${DMG_STATUS:-no status}'.
+If it is still running at Apple, pick it up later with: $0 --resume"
+  xcrun stapler staple "$FINAL_DMG"
+  xcrun stapler validate "$FINAL_DMG"
+fi
 
 # --- 5. Local sanity check ----------------------------------------------------
 # NOT the acceptance check. This bundle has no com.apple.quarantine attribute
@@ -232,18 +285,18 @@ step "Local sanity check (NOT the acceptance check — see next steps)"
 codesign --verify --deep --strict --verbose=2 "$APP"
 xcrun stapler validate "$APP"
 
-BYTES="$(stat -f%z "$FINAL_ZIP")"
+BYTES="$(stat -f%z "$FINAL_DMG")"
 MB="$(echo "scale=2; $BYTES / 1000000" | bc)"
 
 step "Done"
-echo "artifact: $FINAL_ZIP"
+echo "artifact: $FINAL_DMG"
 echo "size:     $BYTES bytes (~$MB MB)"
 cat <<EOF
 
 Next steps (manual, on purpose):
-  1. Copy "$FINAL_ZIP" into the site checkout as dist/Diptychon.zip.
+  1. Copy "$FINAL_DMG" into the site checkout as dist/Diptychon.dmg.
      The site is not part of the app; set DIPTYCHON_SITE_DIR to its folder.
-       cp "$FINAL_ZIP" "\${DIPTYCHON_SITE_DIR:?set it first}/dist/Diptychon.zip"
+       cp "$FINAL_DMG" "\${DIPTYCHON_SITE_DIR:?set it first}/dist/Diptychon.dmg"
   2. Deploy from that directory:  npx wrangler deploy   # bare, no CLI flags
   3. Update every size claim to $MB MB (download) and to the installed size,
      which is a separate measurement — du -sh the .app. The site has carried
@@ -251,6 +304,7 @@ Next steps (manual, on purpose):
        grep -rn 'MB' "\${DIPTYCHON_SITE_DIR:?}"/*.html
   4. THE acceptance check: download from https://diptychon.com/download in a
      browser (a local copy carries no quarantine flag and proves nothing), then
-       spctl -a -vv /path/to/downloaded/Diptychon.app
-     Only that output counts as proof the release is installable.
+       spctl -a -t open --context context:primary-signature -vv ~/Downloads/Diptychon.dmg
+     open it, drag the app to Applications, and start it from there.
+     Only that counts as proof the release is installable.
 EOF
