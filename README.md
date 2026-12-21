@@ -12,8 +12,15 @@ juggling.
 
 **[diptychon.com/download](https://diptychon.com/download)** — a universal build,
 signed and notarized by Apple. Free, no account, MIT-licensed. macOS 14 or later.
+The same disk image is attached to every [GitHub release](https://github.com/Tvk-sd/diptychon/releases).
 
-Measured on the 0.2.0 release artifact:
+With Homebrew:
+
+```sh
+brew install --cask tvk-sd/tap/diptychon
+```
+
+Measured on the 0.2.1 release artifact:
 
 | | Size |
 |---|---|
