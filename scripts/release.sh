@@ -85,6 +85,13 @@ fi
 
 [ -f "$ENTITLEMENTS" ] || fail "entitlements missing at $ENTITLEMENTS"
 
+# The disk image layout (icon places, window size) is written by dmgbuild, which
+# writes Finder's layout file directly instead of scripting Finder.
+DMGBUILD="${DMGBUILD:-dmgbuild}"
+command -v "$DMGBUILD" >/dev/null || fail "dmgbuild not found. Install it once, for example:
+  python3 -m venv ~/.venvs/dmgbuild && ~/.venvs/dmgbuild/bin/pip install dmgbuild
+then run with DMGBUILD=~/.venvs/dmgbuild/bin/dmgbuild"
+
 # A release artifact nobody can tie to a commit is worthless — you cannot say
 # what is in it. On 2026-08-05 a run built from a foreign branch with a dirty
 # tree and produced a notarized bundle that had to be thrown away.
@@ -234,11 +241,10 @@ rm -f "$SUBMIT_ZIP"
 
 # --- 4b. Disk image -----------------------------------------------------------
 # The stapled app plus a link to /Applications, so opening the image shows what
-# to drag where. A plain hdiutil image: no background picture and no icon layout,
-# which would need Finder scripting. ULMO (lzma) is the smallest format, 2.5 MB
-# against 3.7 for the default UDZO; it opens on macOS 10.15+, the app needs 14.
-# The image itself is signed, notarized and
-# stapled too: the stapled app inside is not enough for a first launch offline.
+# to drag where: the app on the left, Applications on the right, as laid out in
+# scripts/dmg-settings.py. ULMO (lzma) is the smallest format; it opens on macOS
+# 10.15+, the app needs 14. The image itself is signed, notarized and stapled
+# too: the stapled app inside is not enough for a first launch offline.
 # Safe to run again: a stapled image from an earlier run is kept.
 
 step "Disk image"
@@ -252,12 +258,8 @@ else
     xcrun notarytool wait "$DMG_ID" --keychain-profile "$NOTARY_PROFILE" 2>&1 | tee "$DMG_LOG"
     set -e
   else
-    STAGE="$(mktemp -d)"
-    ditto "$APP" "$STAGE/Diptychon.app"
-    ln -s /Applications "$STAGE/Applications"
     rm -f "$FINAL_DMG"
-    hdiutil create -volname Diptychon -srcfolder "$STAGE" -format ULMO -ov "$FINAL_DMG" >/dev/null
-    rm -rf "$STAGE"
+    "$DMGBUILD" -s scripts/dmg-settings.py -D app="$APP" Diptychon "$FINAL_DMG" >/dev/null
     codesign --force --timestamp --sign "$IDENTITY_HASH" "$FINAL_DMG"
 
     set +e
