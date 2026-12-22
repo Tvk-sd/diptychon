@@ -12,27 +12,22 @@ import AppKit
 /// The alternating row band, shared by every file list so the table, the brief view
 /// and the column browser read as one grid (issues 37/91).
 ///
-/// The system band at full strength was too heavy on screen (Till, 2026-10-24 —
-/// "the bands are still hard"). It is damped rather than replaced: still
-/// `alternatingContentBackgroundColors`, so light/dark and increased-contrast
-/// settings keep working, with only the weight ours to set. One constant, because two
+/// The system's `alternatingContentBackgroundColors`, used exactly as given, so
+/// light/dark and increased-contrast settings keep working. One definition, because two
 /// lists drawing "almost" the same band is the kind of drift nobody notices until the
 /// two sit side by side — which, in this app, they always do.
 enum FileListBand {
-    /// How much of the system band to keep. Lower = fainter.
+    /// The fill, or `nil` when the system has no alternating colour.
     ///
-    /// **Full strength, deliberately.** Damping it was tried on 2026-10-24 and put
-    /// back the same day: measured on white rows at 255, the system band sits at 242,
-    /// 0.35 washed out to 251 and 0.25 vanished entirely — "the lines should have
-    /// stayed". The knob kept it tunable from one place, which is the only reason this
-    /// constant still exists.
-    static let opacity: CGFloat = 1
-
-    /// The fill, or `nil` when the system has no alternating colour to damp.
+    /// **Never set its alpha.** The dark-mode band is white at about 5 %, so
+    /// `withAlphaComponent(1)` does not mean "full strength": it replaces that 5 % and
+    /// paints solid white behind white names. Light mode hides the mistake, because its
+    /// band is already opaque. (Damping the band was tried on 2026-10-24 and put back
+    /// the same day: on white, anything fainter washed out.)
     static var fill: NSColor? {
         let colors = NSColor.alternatingContentBackgroundColors
         guard colors.count > 1 else { return nil }
-        return colors[1].withAlphaComponent(opacity)
+        return colors[1]
     }
 }
 
